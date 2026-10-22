@@ -17,7 +17,9 @@
 - 類別化兌換碼管理：建立、編輯、刪除分類
 - 批次發行兌換碼：支援文字、符號、中文、大小寫規則
 - 兌換碼狀態處理：已領取、回報失效、待提交、已提交
-- 貢獻者排行榜：依提交者被領取總次數統計
+- 貢獻者排行榜：依提交者被領取總次數統計，完整榜單可垂直捲動
+- 貢獻者排行榜：同一提交者使用最新貢獻名稱顯示
+- 分類詳情：發佈兌換碼區與貢獻者榜等高；兌換碼卡片左側狀態邊條會在滑鼠移入時亮起
 - 全域公告系統：所有頁面的共用 Header 都能顯示公告
 - 管理者功能：分類管理、公告管理、待新增審核與集中式黑名單管理
 - 待新增審核流程：Google 登入使用者可提交類別請求，系統會先進入待審核佇列，管理員再決定同意或拒絕
@@ -225,6 +227,20 @@
 - 管理者可以新增與刪除
 - 列表式資料保存，避免單一前端狀態問題
 
+### 子版公告
+
+- 每個子版可有多則公告，與全域公告分開保存
+- 公告僅顯示在所屬子版頁面；訪客可讀取，只有管理者可新增與刪除
+- 子版刪除時，所屬公告會一併刪除
+- 啟用此功能前，請將 [`supabase/category_announcements.sql`](supabase/category_announcements.sql) 執行於 Supabase SQL Editor。此腳本建立資料表、索引與 RLS policies，並以 JWT email（不採用可由使用者修改的 user metadata）修正 `is_admin()` 管理員判斷；腳本可重複執行。不要改用 `current_rpc.sql` 快照部署
+
+### 貢獻者榜
+
+- 以 `publisher_id` 合併同一提交者的兌換碼，合計領取次數
+- 顯示該提交者最新提交資料的貢獻名稱
+- 舊資料沒有 `publisher_id` 時，以貢獻名稱分組
+- 需執行 [`supabase/category_contributors.sql`](supabase/category_contributors.sql) 建立公開唯讀的彙總 RPC；RPC 只回傳貢獻名稱與領取總數，不回傳提交者 ID
+
 ### banned_users 與 messages
 
 - `banned_users.email` 用於封鎖大廳留言與新類別提案；`banned_users.user_id` 用於封鎖兌換碼提交者
@@ -246,7 +262,9 @@
 | `messages` | `id`, `user_id`, `user_name`, `content`, `created_at`, `user_email`, `updated_at` |
 | `pending_category_requests` | `id`, `name`, `web_url`, `show_secret_key`, `keep_letters`, `keep_numbers`, `keep_symbols`, `force_uppercase`, `keep_chinese`, `status`, `submitted_by`, `created_at`, `support_count`, `submitted_by_user_id` |
 
-目前 7 張 public table 均啟用 RLS。`categories`、`codes`、`messages` 有公開讀取 policy；其餘資料表的存取依線上 policies 與 RPC 權限控管。各政策及函式權限應以 Supabase Dashboard 的 live schema 為準。
+2026-10-02 盤點的 7 張 public table 均啟用 RLS。之後新增的 `category_announcements` 也已啟用 RLS，並確認有公開讀取及管理者寫入 policies；目前此功能使 public table 數量至少增加為 8 張。其餘資料表的存取依線上 policies 與 RPC 權限控管。各政策及函式權限應以 Supabase Dashboard 的 live schema 為準。
+
+子版公告功能使用的 `category_announcements` 由 [`supabase/category_announcements.sql`](supabase/category_announcements.sql) 建立；執行腳本後，public table 數量會由 7 張增加為 8 張。此表開放公開讀取，寫入操作由 RLS 限制為管理者。
 
 欄位型別方面，目前沒有證據支持將 `text` 改成較短的 `varchar`：PostgreSQL 對相同內容的儲存與索引效能沒有可證明的收益。狀態欄位可在未來先建立明確狀態集合與既有資料檢查，再考慮 `CHECK` constraint 或 enum，不在本次直接改型別。
 
@@ -308,7 +326,7 @@ VITE_SUPABASE_ANON_KEY=<your-anon-key>
 
 ## Supabase RPC 現況
 
-[`supabase/migrations/current_rpc.sql`](supabase/migrations/current_rpc.sql) 是 2026-10-02 從線上 Supabase 唯讀匯出的 16 個現況 RPC 定義，供本地快速查閱；不保留歷史 migration，也不是可部署 migration。不要用 `supabase db push` 套用此檔。線上資料庫才是權限、函式與 schema 的唯一準據；線上變更後需重新匯出此快照。
+[`supabase/migrations/current_rpc.sql`](supabase/migrations/current_rpc.sql) 以 2026-10-02 從線上 Supabase 匯出的 16 個 RPC 定義為基礎；`is_admin()` 與 `api_get_category_contributor_leaderboard(uuid)` 已於 2026-10-23 根據線上驗證結果同步。這仍是部分更新的參考快照，不保留歷史 migration，也不是可部署 migration。不要用 `supabase db push` 套用此檔。線上資料庫才是權限、函式與 schema 的唯一準據；其他線上變更後需重新匯出並更新此快照。
 
 目前 anon role 有 EXECUTE 權限的 RPC 包含 `api_ban_code_publisher`、`api_delete_category`、`api_get_pending_category_queue`、`api_support_pending_category_request`、`api_track_category_click`、`api_update_category`、`batch_claim_codes`、`batch_report_codes`、`is_admin` 與 `normalize_public_key`。其中 `api_ban_code_publisher` 及管理員模式的待審 queue 在函式本體有管理員檢查；其他 mutation 的權限風險見下方安全稽核。
 
@@ -318,6 +336,8 @@ VITE_SUPABASE_ANON_KEY=<your-anon-key>
 
 - `codes.secret_key`：匿名請求可查詢，回報 226 筆資料。一般兌換碼查詢也包含此欄位；畫面依 `show_secret_key` 隱藏欄位不是存取控制。若欄位存有不應公開的金鑰，需由資料庫 view/RPC 或欄位權限限制回傳範圍。
 - `messages.user_email`：匿名請求可查詢，回報 3 筆留言。公開留言應改用不含 email 的 view/RPC；管理員需要 email 時另走受資料庫權限保護的查詢。
+
+2026-10-23：發現 `public.is_admin()` 會在 JWT email 不存在時退回使用可由使用者修改的 `user_metadata.email`，並可能影響所有呼叫此函式的管理員授權檢查。已在 Supabase 更新函式，只以 JWT 的 email claim 比對 `admin_users`，並確認資料庫函式定義已更新。`supabase/category_announcements.sql` 含此修正，重新執行可同步修正全新或既有環境。`current_rpc.sql` 是 2026-10-02 的歷史快照，仍保留當時的函式定義，不代表這次線上修正後的狀態。這次只驗證函式定義，未進行攻擊測試，也不能據此確認特定新聞/CVE。
 - `banned_users.email`：匿名查詢回報 0 筆；live table grant 檢查顯示 anon/authenticated 沒有整表 `SELECT`，目前由 admin-only RLS policies 保護。
 
 線上檢查確認 7 張資料表均啟用 RLS，但部分 `SECURITY DEFINER` RPC 的 `EXECUTE` 權限過寬，函式本身也沒有做角色檢查。這些函式以 owner 權限執行，不能依賴 table RLS 保護：
@@ -398,6 +418,11 @@ public/
 - 多語系匿名名稱處理
 - 公告列表與管理者新增/刪除
 - 全域公告顯示與管理者例外輸入
+- 子版公告依分類顯示與管理者新增/刪除
+- 貢獻者榜已部署 `api_get_category_contributor_leaderboard`，以提交者 ID 合併名稱並回傳最新名稱及領取總數，不公開提交者 ID
+- 子版公告顯示於分類詳情上方；發佈區與貢獻者榜等高，發佈表單不顯示藍色邊條
+- 貢獻者榜可捲動查看完整名單；兌換碼卡片狀態邊條支援 hover 高亮
+- 管理員身份判斷不再使用可由使用者修改的 `user_metadata.email`
 - 公告固定時間格式與本地時區轉換
 - 本地報告門檻設定與記憶
 - SPA 路由與靜態部署 fallback

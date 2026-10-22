@@ -33,6 +33,17 @@ export const useCodePoolStore = create((set, get) => ({
     }));
   },
 
+  fetchCategoryContributorLeaderboard: async (categoryId) => {
+    const { data, error } = await supabase.rpc('api_get_category_contributor_leaderboard', {
+      p_category_id: categoryId,
+    });
+    if (error) throw error;
+    return (data || []).map(({ contributor, claimed_total }) => ({
+      name: String(contributor || '').trim(),
+      claimedTotal: Number(claimed_total || 0),
+    }));
+  },
+
   fetchCodePublisherCounts: async () => {
     const { data, error } = await supabase.rpc('api_get_code_publisher_counts');
     if (error) throw error;

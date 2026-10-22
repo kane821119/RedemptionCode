@@ -26,8 +26,22 @@ const isAnonymousContributor = (value = '') => {
 export default function CategoryDetailPage() {
   const { routeKey } = useParams();
   const navigate = useNavigate();
-  const { categories, fetchCategories } = useCategoryStore();
-  const { fetchCodesOfCategory, fetchCodePublisherCounts, batchSubmitChanges, deleteCode, banCodePublisher } = useCodePoolStore();
+  const {
+    categories,
+    fetchCategories,
+    categoryAnnouncements,
+    fetchCategoryAnnouncements,
+    createCategoryAnnouncement,
+    deleteCategoryAnnouncement,
+  } = useCategoryStore();
+  const {
+    fetchCodesOfCategory,
+    fetchCategoryContributorLeaderboard,
+    fetchCodePublisherCounts,
+    batchSubmitChanges,
+    deleteCode,
+    banCodePublisher,
+  } = useCodePoolStore();
   const isAdmin = useAuthStore((state) => state.isAdmin);
   const showToast = useToastStore((state) => state.showToast);
   const locale = useLanguageStore((state) => state.locale);
@@ -36,6 +50,7 @@ export default function CategoryDetailPage() {
 
   const currentCategory = categories.find((category) => category.id === categoryId) || null;
   const [rawCodes, setRawCodes] = useState([]);
+  const [categoryContributorLeaderboard, setCategoryContributorLeaderboard] = useState([]);
   const [publisherCodeCounts, setPublisherCodeCounts] = useState({});
   const [syncTrigger, setSyncTrigger] = useState(0);
   const [localActions, setLocalActions] = useState(() => readStorage(CACHE_KEYS.actionHistory, {}));
@@ -54,6 +69,9 @@ export default function CategoryDetailPage() {
   });
   const [showHidden, setShowHidden] = useState(() => readStorage(CACHE_KEYS.showHiddenItems, false));
   const [pendingHiddenMap, setPendingHiddenMap] = useState({});
+  const [categoryAnnouncementDraft, setCategoryAnnouncementDraft] = useState('');
+  const [isCategoryAnnouncementOpen, setIsCategoryAnnouncementOpen] = useState(false);
+  const currentCategoryAnnouncements = categoryAnnouncements[categoryId] || [];
 
   useEffect(() => {
     writeStorage(CACHE_KEYS.actionHistory, localActions);
@@ -109,6 +127,30 @@ export default function CategoryDetailPage() {
       isCurrent = false;
     };
   }, [categoryId, currentCategory, fetchCodesOfCategory, isAdmin, showToast, syncTrigger]);
+
+  useEffect(() => {
+    if (!currentCategory) return;
+
+    let isCurrent = true;
+    fetchCategoryContributorLeaderboard(categoryId)
+      .then((contributors) => {
+        if (isCurrent) setCategoryContributorLeaderboard(contributors);
+      })
+      .catch((error) => {
+        if (isCurrent) showToast(error.message, 'error');
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [categoryId, currentCategory, fetchCategoryContributorLeaderboard, showToast, syncTrigger]);
+
+  useEffect(() => {
+    if (!currentCategory) return;
+
+    fetchCategoryAnnouncements(categoryId)
+      .catch((error) => showToast(error.message, 'error'));
+  }, [categoryId, currentCategory, fetchCategoryAnnouncements, showToast]);
 
   const processedCodes = useMemo(() => {
     const committedCache = readStorage(CACHE_KEYS.usedCodes, {});
@@ -189,24 +231,24 @@ export default function CategoryDetailPage() {
   };
 
   const contributorLeaderboard = useMemo(() => {
-    const grouped = {};
+    const grouped = new Map();
 
-    rawCodes.forEach((item) => {
-      const contributorName = String(item.contributor || '').trim();
-      if (!contributorName || isAnonymousContributor(contributorName)) return;
+    categoryContributorLeaderboard.forEach((person) => {
+      const name = person.name.trim();
+      if (!name || isAnonymousContributor(name)) return;
 
-      const key = contributorName.toLowerCase();
-      if (!grouped[key]) {
-        grouped[key] = { name: contributorName, claimedTotal: 0 };
+      const key = name.toLowerCase();
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.claimedTotal += person.claimedTotal;
+      } else {
+        grouped.set(key, { ...person, name });
       }
-
-      grouped[key].claimedTotal += Number(item.claim_count || 0);
     });
 
-    return Object.values(grouped)
-      .sort((a, b) => b.claimedTotal - a.claimedTotal)
-      .slice(0, 6);
-  }, [rawCodes]);
+    return [...grouped.values()]
+      .sort((a, b) => b.claimedTotal - a.claimedTotal);
+  }, [categoryContributorLeaderboard]);
 
   const handleDeleteCode = async (id, codeText) => {
     if (!confirmAction(`${t('deleteCodeConfirm')} 【${codeText}】`)) return;
@@ -228,6 +270,30 @@ export default function CategoryDetailPage() {
       showToast(t('banPublisherSuccess'));
       setSyncTrigger((value) => value + 1);
     } catch (err) { showToast(err.message, 'error'); }
+  };
+
+  const handleCreateCategoryAnnouncement = async () => {
+    const content = categoryAnnouncementDraft.trim();
+    if (!content) return showToast(t('announcementRequired'), 'error');
+
+    try {
+      await createCategoryAnnouncement(categoryId, content);
+      setCategoryAnnouncementDraft('');
+      showToast(t('createSuccess'));
+    } catch (error) {
+      showToast(error.message, 'error');
+    }
+  };
+
+  const handleDeleteCategoryAnnouncement = async (id) => {
+    if (!confirmAction(t('deleteAnnouncementConfirm'))) return;
+
+    try {
+      await deleteCategoryAnnouncement(categoryId, id);
+      showToast(t('deleteAnnouncementSuccess'));
+    } catch (error) {
+      showToast(error.message, 'error');
+    }
   };
 
   const handleSyncSubmit = async () => {
@@ -268,6 +334,7 @@ export default function CategoryDetailPage() {
       }));
 
       setPendingHiddenMap(prev => ({ ...prev, ...nextHiddenMap }));
+      setSyncTrigger((value) => value + 1);
       showToast(t('syncSuccess'));
     } catch (e) { showToast(e.message, 'error'); }
   };
@@ -295,18 +362,89 @@ export default function CategoryDetailPage() {
         description={t('seoCategoryDescription').replace('{category}', currentCategory.name)}
         path={routeKey ? `/category/${routeKey}` : '/'}
       />
-      <div className="grid grid-cols-2 gap-3 mb-4">
+      {(currentCategoryAnnouncements.length > 0 || isAdmin) && (
+        <section className="mb-4 rounded-2xl border border-amber-200 bg-white p-3 shadow-sm">
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => setIsCategoryAnnouncementOpen((open) => !open)}
+              aria-expanded={isCategoryAnnouncementOpen}
+              aria-controls="category-announcement-content"
+              className="flex w-full items-center justify-between gap-2 text-left"
+            >
+              <span className="text-[10px] font-black uppercase tracking-[0.15em] text-amber-700">{t('categoryAnnouncement')}</span>
+              <span className="flex items-center gap-2 text-[9px] font-bold text-amber-700">
+                {currentCategoryAnnouncements.length}
+                <span aria-hidden="true">{isCategoryAnnouncementOpen ? '▲' : '▼'}</span>
+              </span>
+            </button>
+          ) : (
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-black uppercase tracking-[0.15em] text-amber-700">{t('categoryAnnouncement')}</span>
+              <span className="text-[9px] font-bold text-amber-700">{currentCategoryAnnouncements.length}</span>
+            </div>
+          )}
+
+          {(!isAdmin || isCategoryAnnouncementOpen) && (
+            <div id="category-announcement-content" className={isAdmin ? 'mt-2 border-t border-amber-100 pt-2' : ''}>
+              {isAdmin && (
+                <div className="mb-2 space-y-2">
+                  <textarea
+                    rows="2"
+                    value={categoryAnnouncementDraft}
+                    onChange={(event) => setCategoryAnnouncementDraft(event.target.value)}
+                    className="w-full resize-none rounded-xl border border-amber-200 bg-white p-2 text-xs text-slate-700 shadow-inner placeholder:text-slate-400 focus:border-amber-400 focus:outline-none"
+                    placeholder={t('announcementPlaceholder')}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCreateCategoryAnnouncement}
+                    className="w-full rounded-xl bg-amber-500 px-3 py-2 text-[10px] font-black text-white shadow-sm transition-colors hover:bg-amber-400"
+                  >
+                    {t('createAnnouncement')}
+                  </button>
+                </div>
+              )}
+
+              {currentCategoryAnnouncements.length === 0 ? (
+                <p className="text-xs leading-relaxed text-slate-600">{t('announcementEmpty')}</p>
+              ) : (
+                <div className="space-y-2">
+                  {currentCategoryAnnouncements.map((item) => (
+                    <div key={item.id} className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <span className="text-[9px] font-bold text-amber-700">{formatLocalDateTime(item.created_at, locale)}</span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCategoryAnnouncement(item.id)}
+                            className="text-[9px] font-black text-rose-600 hover:text-rose-700"
+                          >
+                            {t('announcementDelete')}
+                          </button>
+                        )}
+                      </div>
+                      <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700">{item.content}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+      <div className="grid grid-cols-2 items-stretch gap-3 mb-4">
         <div className="min-w-0">
           <BulkUploadForm category={currentCategory} onUploaded={() => setSyncTrigger(p => p + 1)} />
         </div>
 
-        <aside className="bg-white border border-slate-200/70 rounded-2xl p-3 shadow-sm min-w-0">
+        <aside className="h-full bg-white border border-slate-200/70 rounded-2xl p-3 shadow-sm min-w-0">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-[10px] font-black uppercase text-slate-500">{t('contributorsLeaderboard')}</h3>
             <span className="text-[9px] font-bold text-slate-400">{t('claimedTotal')}</span>
           </div>
 
-          <div className="space-y-2">
+          <div className="contributor-leaderboard-scroll max-h-56 space-y-2 overflow-y-auto pr-1">
             {contributorLeaderboard.length === 0 ? (
               <div className="text-[10px] text-slate-400 font-medium">{t('noContributors')}</div>
             ) : (
@@ -335,7 +473,7 @@ export default function CategoryDetailPage() {
         <div className="space-y-3">
           {processedCodes.map((item) => (
             <div key={item.id} className={`${item.hasSubmittedAction ? 'bg-slate-200 border-slate-400 ring-2 ring-slate-300/80' : item.hasRecordedAction ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-200/80' : 'bg-white border-slate-200/70'} border rounded-2xl p-4 shadow-sm relative overflow-hidden group`}>
-              <div className={`absolute top-0 left-0 bottom-0 w-1 ${item.hasSubmittedAction ? 'bg-slate-500' : item.hasRecordedAction ? 'bg-amber-500' : 'bg-blue-600'} opacity-70`}></div>
+              <div className={`absolute top-0 left-0 bottom-0 w-1 ${item.hasSubmittedAction ? 'bg-slate-500' : item.hasRecordedAction ? 'bg-amber-500' : 'bg-blue-600'} opacity-70 transition-opacity duration-200 group-hover:opacity-100`}></div>
               <div className="flex justify-between items-center gap-3 mb-2.5 pl-1">
                 <span className="font-mono font-black text-base tracking-wide select-all text-slate-800">{item.code}</span>
                 <div className="flex items-center gap-1.5 shrink-0 ml-auto">

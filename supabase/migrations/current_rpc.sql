@@ -2,7 +2,8 @@
 -- Read-only export from Supabase on 2026-10-02. This is not a migration.
 -- Do not run this file against production or use it with `supabase db push`.
 -- The current online database is authoritative; this snapshot may become stale.
--- EXECUTE grants are documented in README.md and are intentionally not changed here.
+-- Most EXECUTE grants are documented in README.md and are intentionally not changed here.
+-- Selected function definitions were verified and synchronized from Supabase on 2026-10-23.
 
 CREATE OR REPLACE FUNCTION public.api_approve_pending_category_request(p_request_id uuid)
 RETURNS uuid
@@ -379,18 +380,57 @@ $function$;
 CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS boolean
 LANGUAGE plpgsql
+STABLE
 SECURITY DEFINER
+SET search_path TO 'public', 'pg_temp'
 AS $function$
 BEGIN
-  RETURN EXISTS (
-    SELECT 1 FROM public.admin_users
-    WHERE email = COALESCE(
-      auth.jwt() ->> 'email',
-      auth.jwt() -> 'user_metadata' ->> 'email'
-    )
-  );
+  RETURN NULLIF(BTRIM(auth.jwt() ->> 'email'), '') IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM public.admin_users
+      WHERE lower(btrim(email)) = lower(btrim(auth.jwt() ->> 'email'))
+    );
 END;
 $function$;
+
+CREATE OR REPLACE FUNCTION public.api_get_category_contributor_leaderboard(p_category_id uuid)
+RETURNS TABLE(contributor text, claimed_total bigint)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path TO 'public', 'pg_temp'
+AS $function$
+  WITH code_rows AS (
+    SELECT
+      codes.publisher_id,
+      NULLIF(BTRIM(codes.contributor), '') AS contributor_name,
+      COALESCE(codes.claim_count, 0)::bigint AS claimed_total,
+      codes.created_at,
+      codes.id,
+      CASE
+        WHEN codes.publisher_id IS NOT NULL THEN 'publisher:' || codes.publisher_id::text
+        ELSE 'legacy:' || LOWER(NULLIF(BTRIM(codes.contributor), ''))
+      END AS contributor_key
+    FROM public.codes
+    WHERE codes.category_id = p_category_id
+  ),
+  grouped_contributors AS (
+    SELECT
+      contributor_key,
+      SUM(claimed_total) AS claimed_total,
+      (ARRAY_AGG(contributor_name ORDER BY created_at DESC, id DESC))[1] AS latest_name
+    FROM code_rows
+    WHERE contributor_key IS NOT NULL
+    GROUP BY contributor_key
+  )
+  SELECT latest_name, claimed_total
+  FROM grouped_contributors
+  WHERE latest_name IS NOT NULL;
+$function$;
+
+REVOKE ALL ON FUNCTION public.api_get_category_contributor_leaderboard(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.api_get_category_contributor_leaderboard(uuid) TO anon, authenticated;
 
 CREATE OR REPLACE FUNCTION public.normalize_public_key(raw_text text)
 RETURNS text

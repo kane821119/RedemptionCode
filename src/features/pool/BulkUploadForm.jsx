@@ -74,10 +74,8 @@ export default function BulkUploadForm({ category, onUploaded }) {
   };
 
   return (
-    <div className="bg-white border border-slate-200/70 rounded-2xl p-4 mb-4 shadow-[0_2px_8px_rgba(0,0,0,0.01)] relative overflow-hidden group">
-      <div className="absolute top-0 left-0 bottom-0 w-1 bg-blue-600 opacity-40"></div>
-      
-      <form onSubmit={handleSubmit} className="flex flex-col gap-3.5 pl-1">
+    <div className="h-full bg-white border border-slate-200/70 rounded-2xl p-4 shadow-[0_2px_8px_rgba(0,0,0,0.01)]">
+      <form onSubmit={handleSubmit} className="flex h-full flex-col gap-3.5">
         <textarea
           className="w-full p-3 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 focus:outline-none transition-all duration-200 resize-y min-h-[88px] text-slate-800 placeholder-slate-400 shadow-inner"
           placeholder={t('bulkInputPlaceholder')}

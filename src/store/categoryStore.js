@@ -33,6 +33,7 @@ const deletePendingCategoryRequest = async (requestId) => {
 export const useCategoryStore = create((set, get) => ({
   categories: [],
   announcements: [],
+  categoryAnnouncements: {},
   pendingCategoryQueue: [],
 
   fetchCategories: async () => {
@@ -205,6 +206,47 @@ export const useCategoryStore = create((set, get) => ({
     const { error } = await supabase.from('announcements').delete().eq('id', id);
     if (error) throw error;
     await get().fetchAnnouncements();
+  },
+
+  fetchCategoryAnnouncements: async (categoryId) => {
+    const { data, error } = await supabase
+      .from('category_announcements')
+      .select('id, category_id, content, created_at')
+      .eq('category_id', categoryId)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+
+    const announcements = data || [];
+    set((state) => ({
+      categoryAnnouncements: {
+        ...state.categoryAnnouncements,
+        [categoryId]: announcements,
+      },
+    }));
+    return announcements;
+  },
+
+  createCategoryAnnouncement: async (categoryId, content) => {
+    const normalizedText = String(content ?? '').trim();
+    if (!normalizedText) throw new Error('公告內容不能為空');
+
+    const { error } = await supabase.from('category_announcements').insert({
+      category_id: categoryId,
+      content: normalizedText,
+    });
+
+    if (error) throw error;
+    await get().fetchCategoryAnnouncements(categoryId);
+  },
+
+  deleteCategoryAnnouncement: async (categoryId, id) => {
+    const { error } = await supabase
+      .from('category_announcements')
+      .delete()
+      .eq('category_id', categoryId)
+      .eq('id', id);
+    if (error) throw error;
+    await get().fetchCategoryAnnouncements(categoryId);
   },
 
   trackCategoryClick: async (categoryId) => {
