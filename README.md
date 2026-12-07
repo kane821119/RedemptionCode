@@ -205,6 +205,10 @@
 
 `publisher_id` 由 bulk insert RPC 依 `auth.uid()` 寫入。管理者可在兌換碼下方查看提交者 UUID，並將其加入 `banned_users.user_id`；bulk insert RPC 會拒絕已封鎖的提交者。`banned_users.email` 用於封鎖留言與新類別提案，email 比對會忽略大小寫及前後空白。匿名發佈需在 Supabase Auth 啟用 Anonymous Sign-Ins；既有兌換碼沒有可信的提交者 UUID，無法回溯補齊。
 
+網頁批次提交表單會將最近輸入的貢獻者名稱保存在目前瀏覽器的 `localStorage`，供之後提交與重新開啟頁面時沿用。
+
+Supabase Auth 初始化使用 `onAuthStateChange` 的同步回呼更新登入狀態；管理員 RPC 會排程到回呼結束後執行，並在 App 卸載時解除訂閱，避免重複監聽或 Auth 鎖定期間發起 Supabase 請求。
+
 ### announcements
 
 公開公告列表。
@@ -237,7 +241,7 @@
 ### 貢獻者榜
 
 - 以 `publisher_id` 合併同一提交者的兌換碼，合計領取次數
-- 顯示該提交者最新提交資料的貢獻名稱
+- 顯示該提交者最新的具名貢獻名稱；匿名提交不會覆蓋既有具名名稱
 - 舊資料沒有 `publisher_id` 時，以貢獻名稱分組
 - 需執行 [`supabase/category_contributors.sql`](supabase/category_contributors.sql) 建立公開唯讀的彙總 RPC；RPC 只回傳貢獻名稱與領取總數，不回傳提交者 ID
 
@@ -326,9 +330,11 @@ VITE_SUPABASE_ANON_KEY=<your-anon-key>
 
 ## Supabase RPC 現況
 
-[`supabase/migrations/current_rpc.sql`](supabase/migrations/current_rpc.sql) 以 2026-10-02 從線上 Supabase 匯出的 16 個 RPC 定義為基礎；`is_admin()` 與 `api_get_category_contributor_leaderboard(uuid)` 已於 2026-10-23 根據線上驗證結果同步。這仍是部分更新的參考快照，不保留歷史 migration，也不是可部署 migration。不要用 `supabase db push` 套用此檔。線上資料庫才是權限、函式與 schema 的唯一準據；其他線上變更後需重新匯出並更新此快照。
+2026-12-07 已唯讀比對線上 `public` schema 與本地程式：線上共有 19 個函式，其中 17 個是產品 RPC，均能在 [`supabase/migrations/current_rpc.sql`](supabase/migrations/current_rpc.sql) 找到對應簽章；另外 2 個是掛在 `announcements`、`messages` 表上的 trigger 函式 `set_announcements_updated_at()` 與 `enforce_lobby_message_sender_ban()`，不屬於可由前端呼叫的 RPC。前端呼叫的 RPC 均有本地呼叫點；`normalize_public_key(text)` 則由分類核准 RPC 內部使用。檢查未發現可確認為冗餘的 RPC，不應只因沒有前端 `.rpc()` 呼叫便刪除 trigger 或內部 helper。
 
-目前 anon role 有 EXECUTE 權限的 RPC 包含 `api_ban_code_publisher`、`api_delete_category`、`api_get_pending_category_queue`、`api_support_pending_category_request`、`api_track_category_click`、`api_update_category`、`batch_claim_codes`、`batch_report_codes`、`is_admin` 與 `normalize_public_key`。其中 `api_ban_code_publisher` 及管理員模式的待審 queue 在函式本體有管理員檢查；其他 mutation 的權限風險見下方安全稽核。
+`current_rpc.sql` 是部分更新的參考快照，不保留歷史 migration，也不是可部署 migration；2026-12-07 已同步線上函式清單與簽章，並核對 `api_delete_category(uuid)`、`api_update_category(...)`、`is_admin()` 及 `api_get_category_contributor_leaderboard(uuid)` 的線上定義。不要用 `supabase db push` 套用此檔。線上資料庫才是權限、函式與 schema 的唯一準據；其他線上變更後需重新匯出並更新此快照。
+
+2026-12-07 的 live ACL 查詢確認 anon role 有 EXECUTE 權限的 RPC 包含 `api_ban_code_publisher`、`api_delete_category`、`api_get_category_contributor_leaderboard`、`api_get_pending_category_queue`、`api_support_pending_category_request`、`api_track_category_click`、`api_update_category`、`batch_claim_codes`、`batch_report_codes`、`is_admin` 與 `normalize_public_key`。其中 `api_ban_code_publisher` 及管理員模式的待審 queue 在函式本體有管理員檢查；其他 mutation 的權限風險見下方安全稽核。
 
 ## 安全性稽核
 
@@ -340,7 +346,7 @@ VITE_SUPABASE_ANON_KEY=<your-anon-key>
 2026-10-23：發現 `public.is_admin()` 會在 JWT email 不存在時退回使用可由使用者修改的 `user_metadata.email`，並可能影響所有呼叫此函式的管理員授權檢查。已在 Supabase 更新函式，只以 JWT 的 email claim 比對 `admin_users`，並確認資料庫函式定義已更新。`supabase/category_announcements.sql` 含此修正，重新執行可同步修正全新或既有環境。`current_rpc.sql` 是 2026-10-02 的歷史快照，仍保留當時的函式定義，不代表這次線上修正後的狀態。這次只驗證函式定義，未進行攻擊測試，也不能據此確認特定新聞/CVE。
 - `banned_users.email`：匿名查詢回報 0 筆；live table grant 檢查顯示 anon/authenticated 沒有整表 `SELECT`，目前由 admin-only RLS policies 保護。
 
-線上檢查確認 7 張資料表均啟用 RLS，但部分 `SECURITY DEFINER` RPC 的 `EXECUTE` 權限過寬，函式本身也沒有做角色檢查。這些函式以 owner 權限執行，不能依賴 table RLS 保護：
+2026-12-07 再次核對 RPC ACL，確認以下 `SECURITY DEFINER` RPC 仍對 anon 開放；`api_delete_category`、`api_update_category` 的線上函式定義也已確認仍直接修改資料、沒有 `auth.uid()` 或 `is_admin()` 檢查。這些函式以 owner 權限執行，不能依賴 table RLS 保護：
 
 - **嚴重：**`api_delete_category(uuid)` 對 anon 開放，函式本體直接刪除分類，沒有 `auth.uid()` 或 `is_admin()` 檢查。
 - **嚴重：**`api_update_category(...)` 對 anon 開放，函式本體直接更新分類，沒有 `auth.uid()` 或 `is_admin()` 檢查。
@@ -419,7 +425,7 @@ public/
 - 公告列表與管理者新增/刪除
 - 全域公告顯示與管理者例外輸入
 - 子版公告依分類顯示與管理者新增/刪除
-- 貢獻者榜已部署 `api_get_category_contributor_leaderboard`，以提交者 ID 合併名稱並回傳最新名稱及領取總數，不公開提交者 ID
+- 貢獻者榜已部署 `api_get_category_contributor_leaderboard`，以提交者 ID 合併名稱並回傳最新具名名稱及領取總數；匿名提交不覆蓋既有具名名稱，且不公開提交者 ID
 - 子版公告顯示於分類詳情上方；發佈區與貢獻者榜等高，發佈表單不顯示藍色邊條
 - 貢獻者榜可捲動查看完整名單；兌換碼卡片狀態邊條支援 hover 高亮
 - 管理員身份判斷不再使用可由使用者修改的 `user_metadata.email`

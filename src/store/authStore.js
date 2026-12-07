@@ -2,50 +2,92 @@ import { create } from 'zustand';
 import { supabase } from '../services/supabaseClient';
 import { getLocaleText } from '../i18n/languageStore';
 
-export const useAuthStore = create((set) => ({
+export const useAuthStore = create((set, get) => {
+  let authRunId = 0;
+  let adminCheckId = 0;
+  let authSubscription = null;
+  const pendingAdminChecks = new Set();
+
+  const consumePendingRedirect = () => {
+    const pendingRedirect = sessionStorage.getItem('auth_redirect_target');
+    if (!pendingRedirect) return;
+
+    sessionStorage.removeItem('auth_redirect_target');
+    const nextUrl = pendingRedirect.startsWith('http') ? pendingRedirect : `${window.location.origin}${pendingRedirect}`;
+    window.history.pushState({}, '', nextUrl);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  };
+
+  return {
   user: null,
   userName: null,
   isAdmin: false,
   loading: true,
 
-  initAuth: async () => {
-    // 獲取當前登入者
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user) {
-      const { data: isAdmin } = await supabase.rpc('is_admin');
-      // 僅提取 full_name 作為顯示稱呼，絕不在前端儲存與展示 email 資訊
-      const name = user.is_anonymous ? null : user.user_metadata?.full_name || getLocaleText('loggedInUser');
-      set({ user, userName: name, isAdmin, loading: false });
+  initAuth: () => {
+    authSubscription?.unsubscribe();
+    pendingAdminChecks.forEach((timer) => clearTimeout(timer));
+    pendingAdminChecks.clear();
 
-      const pendingRedirect = sessionStorage.getItem('auth_redirect_target');
-      if (pendingRedirect) {
-        sessionStorage.removeItem('auth_redirect_target');
-        const nextUrl = pendingRedirect.startsWith('http') ? pendingRedirect : `${window.location.origin}${pendingRedirect}`;
-        window.history.pushState({}, '', nextUrl);
-        window.dispatchEvent(new PopStateEvent('popstate'));
+    const runId = ++authRunId;
+    set({ loading: true });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (runId !== authRunId) return;
+
+      const user = session?.user ?? null;
+      const previousUser = get().user;
+      const isSameUser = user?.id === previousUser?.id;
+      const checkId = ++adminCheckId;
+      const name = !user || user.is_anonymous
+        ? null
+        : user.user_metadata?.full_name || getLocaleText('loggedInUser');
+
+      set({
+        user,
+        userName: name,
+        isAdmin: user && isSameUser ? get().isAdmin : false,
+        ...(event === 'INITIAL_SESSION' || !user ? { loading: event === 'INITIAL_SESSION' } : {}),
+      });
+
+      if (!user) {
+        if (event === 'INITIAL_SESSION') set({ loading: false });
+        return;
       }
-    } else {
-      set({ user: null, userName: null, isAdmin: false, loading: false });
-    }
 
-    // 監聽身份狀態異動（如：登入、登出、權限變更）
-    supabase.auth.onAuthStateChange(async (_, session) => {
-      if (session?.user) {
-        const { data: isAdmin } = await supabase.rpc('is_admin');
-        const name = session.user.is_anonymous ? null : session.user.user_metadata?.full_name || getLocaleText('loggedInUser');
-        set({ user: session.user, userName: name, isAdmin });
+      consumePendingRedirect();
 
-        const pendingRedirect = sessionStorage.getItem('auth_redirect_target');
-        if (pendingRedirect) {
-          sessionStorage.removeItem('auth_redirect_target');
-          const nextUrl = pendingRedirect.startsWith('http') ? pendingRedirect : `${window.location.origin}${pendingRedirect}`;
-          window.history.pushState({}, '', nextUrl);
-          window.dispatchEvent(new PopStateEvent('popstate'));
+      const timer = setTimeout(async () => {
+        pendingAdminChecks.delete(timer);
+        if (runId !== authRunId || checkId !== adminCheckId) return;
+
+        try {
+          const { data: isAdmin, error } = await supabase.rpc('is_admin');
+          if (error) throw error;
+          if (runId === authRunId && checkId === adminCheckId) {
+            set({ isAdmin: Boolean(isAdmin), loading: false });
+          }
+        } catch (error) {
+          if (runId !== authRunId || checkId !== adminCheckId) return;
+          console.error('Failed to check Supabase admin status:', error);
+          set({ isAdmin: false, loading: false });
         }
-      } else {
-        set({ user: null, userName: null, isAdmin: false });
-      }
+      }, 0);
+
+      pendingAdminChecks.add(timer);
     });
+
+    authSubscription = subscription;
+
+    return () => {
+      if (runId !== authRunId) return;
+      authRunId += 1;
+      adminCheckId += 1;
+      authSubscription?.unsubscribe();
+      authSubscription = null;
+      pendingAdminChecks.forEach((timer) => clearTimeout(timer));
+      pendingAdminChecks.clear();
+    };
   },
 
   ensurePublisherSession: async () => {
@@ -80,4 +122,5 @@ export const useAuthStore = create((set) => ({
     await supabase.auth.signOut();
     set({ user: null, userName: null, isAdmin: false });
   }
-}));
+  };
+});

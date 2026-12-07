@@ -5,11 +5,15 @@ import { useAuthStore } from '../../store/authStore';
 import { extractCodes } from '../../lib/codeParser';
 import { validateBulkCodeInput, validateContributor, validateSingleCode } from '../../lib/validation';
 import { useLanguageStore } from '../../i18n/languageStore';
+import { CACHE_KEYS, readStorage, writeStorage } from '../../lib/storage';
 
 export default function BulkUploadForm({ category, onUploaded }) {
   const [bulkInput, setBulkInput] = useState('');
   const [singleSecret, setSingleSecret] = useState('');
-  const [contributorOverride, setContributorOverride] = useState(null);
+  const [contributorOverride, setContributorOverride] = useState(() => {
+    const storedName = readStorage(CACHE_KEYS.contributorName, null);
+    return typeof storedName === 'string' ? storedName : null;
+  });
   const [noteText, setNoteText] = useState('');
   
   const userName = useAuthStore((state) => state.userName);
@@ -19,6 +23,11 @@ export default function BulkUploadForm({ category, onUploaded }) {
   const t = useLanguageStore((state) => state.t);
 
   const contributor = contributorOverride ?? userName ?? '';
+  const handleContributorChange = (event) => {
+    const name = event.target.value;
+    setContributorOverride(name);
+    writeStorage(CACHE_KEYS.contributorName, name);
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -106,7 +115,7 @@ export default function BulkUploadForm({ category, onUploaded }) {
             className="w-full md:col-span-2 px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:border-blue-500 focus:outline-none text-slate-800 placeholder-slate-400"
             placeholder={t('contributorPlaceholder')}
             value={contributor}
-            onChange={e => setContributorOverride(e.target.value)}
+            onChange={handleContributorChange}
           />
         </div>
         

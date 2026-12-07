@@ -13,9 +13,10 @@ export default function App() {
   const initTheme = useThemeStore((state) => state.initTheme);
 
   useEffect(() => {
-    initAuth();
+    const unsubscribeAuth = initAuth();
     initLocale();
     initTheme();
+    return unsubscribeAuth;
   }, [initAuth, initLocale, initTheme]);
 
   return (

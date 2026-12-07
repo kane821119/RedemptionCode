@@ -1,9 +1,9 @@
 -- LIVE DATABASE REFERENCE SNAPSHOT
--- Read-only export from Supabase on 2026-10-02. This is not a migration.
--- Do not run this file against production or use it with `supabase db push`.
--- The current online database is authoritative; this snapshot may become stale.
--- Most EXECUTE grants are documented in README.md and are intentionally not changed here.
--- Selected function definitions were verified and synchronized from Supabase on 2026-10-23.
+-- Public function names/signatures were reconciled with Supabase on 2026-12-07.
+-- This file contains the 17 product RPCs; it excludes two trigger-only functions.
+-- Selected function bodies were verified against the live database on 2026-12-07.
+-- This is a partial reference snapshot, not a migration. Never deploy with db push.
+-- The online database remains authoritative for function bodies, grants, and schema.
 
 CREATE OR REPLACE FUNCTION public.api_approve_pending_category_request(p_request_id uuid)
 RETURNS uuid
@@ -419,7 +419,17 @@ AS $function$
     SELECT
       contributor_key,
       SUM(claimed_total) AS claimed_total,
-      (ARRAY_AGG(contributor_name ORDER BY created_at DESC, id DESC))[1] AS latest_name
+      COALESCE(
+        (ARRAY_AGG(contributor_name ORDER BY created_at DESC, id DESC)
+          FILTER (WHERE LOWER(contributor_name) NOT IN (
+            '匿名訪客',
+            'anonymous guest',
+            '匿名ゲスト',
+            'khách ẩn danh',
+            '익명 게스트'
+          )))[1],
+        (ARRAY_AGG(contributor_name ORDER BY created_at DESC, id DESC))[1]
+      ) AS latest_name
     FROM code_rows
     WHERE contributor_key IS NOT NULL
     GROUP BY contributor_key

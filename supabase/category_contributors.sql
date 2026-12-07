@@ -23,7 +23,17 @@ AS $function$
     SELECT
       contributor_key,
       SUM(claimed_total) AS claimed_total,
-      (ARRAY_AGG(contributor_name ORDER BY created_at DESC, id DESC))[1] AS latest_name
+      COALESCE(
+        (ARRAY_AGG(contributor_name ORDER BY created_at DESC, id DESC)
+          FILTER (WHERE LOWER(contributor_name) NOT IN (
+            '匿名訪客',
+            'anonymous guest',
+            '匿名ゲスト',
+            'khách ẩn danh',
+            '익명 게스트'
+          )))[1],
+        (ARRAY_AGG(contributor_name ORDER BY created_at DESC, id DESC))[1]
+      ) AS latest_name
     FROM code_rows
     WHERE contributor_key IS NOT NULL
     GROUP BY contributor_key
